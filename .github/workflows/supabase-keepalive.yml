@@ -2,8 +2,8 @@ name: Supabase Keep-Alive Poke
 
 on:
   schedule:
-    # Run every 3 days at 02:00 UTC (09:00 ICT) to prevent Supabase Free tier from pausing after 7 days of inactivity
-    - cron: "0 2 */3 * *"
+    # Run every 2 days at 02:00 UTC (09:00 ICT) to prevent Supabase Free tier from pausing after 7 days of inactivity
+    - cron: "0 2 */2 * *"
   workflow_dispatch:
 
 jobs:
@@ -30,12 +30,25 @@ jobs:
                 "${KEEP_ALIVE_URL}")
             fi
           elif [ -n "${SUPABASE_URL}" ] && [ -n "${SUPABASE_ANON_KEY}" ]; then
-            echo "Poking Supabase REST API directly..."
+            echo "Upserting heartbeat row into Supabase _keep_alive table..."
             CLEAN_URL="${SUPABASE_URL%/}"
+            NOW_ISO=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
             HTTP_STATUS=$(curl -sS -o /tmp/poke-resp.txt -w "%{http_code}" \
+              -X POST \
               -H "apikey: ${SUPABASE_ANON_KEY}" \
               -H "Authorization: Bearer ${SUPABASE_ANON_KEY}" \
-              "${CLEAN_URL}/rest/v1/academic_terms?select=id&limit=1")
+              -H "Content-Type: application/json" \
+              -H "Prefer: resolution=merge-duplicates,return=representation" \
+              -d "{\"id\":1,\"last_poked_at\":\"${NOW_ISO}\",\"source\":\"github-actions\"}" \
+              "${CLEAN_URL}/rest/v1/_keep_alive?on_conflict=id")
+
+            if [ "${HTTP_STATUS}" = "404" ]; then
+              echo "::warning::_keep_alive table not found yet. Falling back to academic_terms SELECT. Please run supabase/migrations/002_keep_alive_table.sql in Supabase SQL Editor."
+              HTTP_STATUS=$(curl -sS -o /tmp/poke-resp.txt -w "%{http_code}" \
+                -H "apikey: ${SUPABASE_ANON_KEY}" \
+                -H "Authorization: Bearer ${SUPABASE_ANON_KEY}" \
+                "${CLEAN_URL}/rest/v1/academic_terms?select=id&limit=1")
+            fi
           else
             echo "::error::Please set either KEEP_ALIVE_URL or (SUPABASE_URL + SUPABASE_ANON_KEY) in GitHub Repository Secrets."
             exit 1
